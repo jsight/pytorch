@@ -8514,6 +8514,42 @@ scipy_lobpcg  | {eq_err_scipy:10.2e}  | {eq_err_general_scipy:10.2e}  | {iters2:
 
             _test_mm(n, m, p, dtype, genf)
 
+    @onlyCPU
+    def test_fp16_mm_cpu_sgemm_fallback(self, device):
+        # Test that FP16 matmul on CPU produces correct results by comparing
+        # against FP32 reference. This exercises the sgemm_ fallback path on
+        # CPUs without native FP16 BLAS support.
+        for m, n, k in [(1, 1, 1), (4, 4, 4), (16, 16, 16),
+                         (128, 256, 64), (1, 512, 512), (512, 1, 512),
+                         (64, 128, 256)]:
+            a_fp32 = torch.randn(m, k, device=device, dtype=torch.float32)
+            b_fp32 = torch.randn(k, n, device=device, dtype=torch.float32)
+            a = a_fp32.half()
+            b = b_fp32.half()
+
+            ref = torch.mm(a.float(), b.float()).half()
+
+            # contiguous
+            self.assertEqual(torch.mm(a, b), ref)
+            # a transposed
+            self.assertEqual(torch.mm(a.t().contiguous().t(), b), ref)
+            # b transposed
+            aT = torch.randn(k, m, device=device).half()
+            bT = torch.randn(n, k, device=device).half()
+            ref_t = torch.mm(aT.t().float(), bT.t().float()).half()
+            self.assertEqual(torch.mm(aT.t(), bT.t()), ref_t)
+
+        # Test addmm with non-trivial alpha/beta
+        m, n, k = 64, 64, 64
+        a = torch.randn(m, k, device=device).half()
+        b = torch.randn(k, n, device=device).half()
+        c = torch.randn(m, n, device=device).half()
+        alpha, beta = 0.5, 0.3
+        ref = torch.addmm(c.float(), a.float(), b.float(),
+                           alpha=alpha, beta=beta).half()
+        self.assertEqual(
+            torch.addmm(c, a, b, alpha=alpha, beta=beta), ref)
+
     @onlyNativeDeviceTypes
     def test_mm_bmm_non_memory_dense(self, device):
         def _slice(tensor, fn):

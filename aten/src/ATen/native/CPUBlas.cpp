@@ -450,6 +450,50 @@ void gemm(
       return;
    }
 #endif
+#if AT_BUILD_WITH_BLAS() && !defined(BLAS_HAS_SHGEMM)
+   // On CPUs without native FP16 BLAS (no shgemm, and mkldnn already
+   // failed above), convert to FP32 and use the optimized sgemm_.
+   // Conversion cost O(m*k + k*n + m*n) is dominated by O(m*n*k) GEMM.
+   if (use_blas_gemm(transa, transb, m, n, k, lda, ldb, ldc)) {
+      int m_ = m, n_ = n, k_ = k, lda_ = lda, ldb_ = ldb, ldc_ = ldc;
+      char transa_ = to_blas(transa), transb_ = to_blas(transb);
+      float alpha_ = alpha, beta_ = beta;
+
+      const int64_t a_ncols = (transa == TransposeType::NoTranspose) ? k : m;
+      const int64_t b_ncols = (transb == TransposeType::NoTranspose) ? n : k;
+      std::vector<float> a_fp32(lda * a_ncols);
+      std::vector<float> b_fp32(ldb * b_ncols);
+      for (int64_t idx = 0; idx < lda * a_ncols; ++idx) {
+        a_fp32[idx] = static_cast<float>(a[idx]);
+      }
+      for (int64_t idx = 0; idx < ldb * b_ncols; ++idx) {
+        b_fp32[idx] = static_cast<float>(b[idx]);
+      }
+
+      int c_size = n_ * m_;
+      std::vector<float> c_fp32(c_size, 0.0f);
+      if (beta_ != 0.0f) {
+        for (const auto j : c10::irange(n)) {
+          for (const auto i : c10::irange(m)) {
+            c_fp32[j * m_ + i] = static_cast<float>(c[j * ldc_ + i]);
+          }
+        }
+      }
+      sgemm_(&transa_, &transb_,
+             &m_, &n_, &k_,
+             &alpha_,
+             a_fp32.data(), &lda_,
+             b_fp32.data(), &ldb_,
+             &beta_,
+             c_fp32.data(), &m_);
+      for (const auto j : c10::irange(n)) {
+        for (const auto i : c10::irange(m)) {
+          c[j * ldc_ + i] = static_cast<at::Half>(c_fp32[j * m_ + i]);
+        }
+      }
+      return;
+   }
+#endif
    gemm_stub(
       at::kCPU, at::kHalf,
       transa, transb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
@@ -526,6 +570,34 @@ void gemm(
   if (use_blas_gemm(transa, transb, m, n, k, lda, ldb, ldc)) {
     int m_ = m, n_ = n, k_ = k, lda_ = lda, ldb_ = ldb, ldc_ = ldc;
     mkl_gemm_f16f16f32(transa, transb, m_, n_, k_, alpha, a, lda_, b, ldb_, beta, c, ldc_);
+    return;
+  }
+#endif
+#if AT_BUILD_WITH_BLAS() && !defined(BLAS_HAS_SHGEMM) && !defined(MKL_HAS_SHGEMM)
+  // Convert FP16 inputs to FP32 and use sgemm_; C is already float.
+  if (use_blas_gemm(transa, transb, m, n, k, lda, ldb, ldc)) {
+    int m_ = m, n_ = n, k_ = k, lda_ = lda, ldb_ = ldb, ldc_ = ldc;
+    char transa_ = to_blas(transa), transb_ = to_blas(transb);
+    float alpha_ = alpha, beta_ = beta;
+
+    const int64_t a_ncols = (transa == TransposeType::NoTranspose) ? k : m;
+    const int64_t b_ncols = (transb == TransposeType::NoTranspose) ? n : k;
+    std::vector<float> a_fp32(lda * a_ncols);
+    std::vector<float> b_fp32(ldb * b_ncols);
+    for (int64_t idx = 0; idx < lda * a_ncols; ++idx) {
+      a_fp32[idx] = static_cast<float>(a[idx]);
+    }
+    for (int64_t idx = 0; idx < ldb * b_ncols; ++idx) {
+      b_fp32[idx] = static_cast<float>(b[idx]);
+    }
+
+    sgemm_(&transa_, &transb_,
+           &m_, &n_, &k_,
+           &alpha_,
+           a_fp32.data(), &lda_,
+           b_fp32.data(), &ldb_,
+           &beta_,
+           c, &ldc_);
     return;
   }
 #endif
